@@ -137,36 +137,60 @@ class GeminiService:
     
     def generate_with_tools(self, 
                           conversation_history: List[Dict],
-                          tools: List[Dict]):
-        """Generate response with tool support"""
-        try:
-            # Rate limiting: ensure minimum interval between API calls
-            elapsed = time.time() - GeminiService._last_call_time
-            if elapsed < self.MIN_CALL_INTERVAL:
-                time.sleep(self.MIN_CALL_INTERVAL - elapsed)
-            GeminiService._last_call_time = time.time()
-            
-            # Format tools for Gemini
-            gemini_tools = self._format_tools_for_gemini(tools)
-            
-            # Create config (using the correct parameter name)
-            config_dict = {
-                'system_instruction': self._create_system_instruction(),
-            }
-            
-            if gemini_tools:
-                config_dict['tools'] = gemini_tools
-            
-            # Generate response with streaming
-            response = self.client.models.generate_content_stream(
-                model=self.model_name,
-                contents=conversation_history,
-                config=config_dict
-            )
-            
-            return response
-        except Exception as e:
-            print(f"Error in generate_with_tools: {e}")
-            import traceback
-            traceback.print_exc()
-            raise
+                          tools: List[Dict],
+                          max_retries: int = 3):
+        """Generate response with tool support and automatic retry on rate limits"""
+        import re
+        
+        for attempt in range(max_retries):
+            try:
+                # Rate limiting: ensure minimum interval between API calls
+                elapsed = time.time() - GeminiService._last_call_time
+                if elapsed < self.MIN_CALL_INTERVAL:
+                    time.sleep(self.MIN_CALL_INTERVAL - elapsed)
+                GeminiService._last_call_time = time.time()
+                
+                # Format tools for Gemini
+                gemini_tools = self._format_tools_for_gemini(tools)
+                
+                # Create config (using the correct parameter name)
+                config_dict = {
+                    'system_instruction': self._create_system_instruction(),
+                }
+                
+                if gemini_tools:
+                    config_dict['tools'] = gemini_tools
+                
+                # Generate response with streaming
+                response = self.client.models.generate_content_stream(
+                    model=self.model_name,
+                    contents=conversation_history,
+                    config=config_dict
+                )
+                
+                return response
+                
+            except Exception as e:
+                error_str = str(e)
+                
+                # Check for rate limit error (429)
+                if '429' in error_str or 'RESOURCE_EXHAUSTED' in error_str:
+                    # Try to extract retry delay from error
+                    retry_match = re.search(r'retry in (\d+(?:\.\d+)?)', error_str.lower())
+                    if retry_match:
+                        wait_time = float(retry_match.group(1)) + 1
+                    else:
+                        wait_time = (2 ** attempt) * 5  # Exponential backoff: 5s, 10s, 20s
+                    
+                    if attempt < max_retries - 1:
+                        print(f"[RATE LIMIT] Waiting {wait_time:.0f}s before retry {attempt + 2}/{max_retries}...")
+                        time.sleep(wait_time)
+                        continue
+                    else:
+                        # Final attempt failed, raise with friendly message
+                        raise Exception(f"Rate limit exceeded. Please wait ~30 seconds and try again. (Daily limit: 20 requests on free tier)")
+                else:
+                    print(f"Error in generate_with_tools: {e}")
+                    import traceback
+                    traceback.print_exc()
+                    raise
