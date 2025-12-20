@@ -12,10 +12,11 @@ class GeminiService:
     
     # Fallback models to try if primary hits rate limits
     FALLBACK_MODELS = [
+        'gemini-3-flash-preview',
+        'gemini-2.5-pro',
         'gemini-2.0-flash',
-        'gemini-2.0-flash-lite', 
-        'gemini-1.5-flash',
-        'gemini-1.5-flash-8b',
+        'gemini-2.0-flash-lite'
+        'gemini-2.5-flash-lite', 
     ]
     
     def __init__(self, api_key: Optional[str] = None):

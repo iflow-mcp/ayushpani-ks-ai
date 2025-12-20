@@ -132,20 +132,20 @@ func (k keyMap) FullHelp() [][]key.Binding {
 }
 
 var keys = keyMap{
-	Up:           key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "scroll up")),
-	Down:         key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "scroll down")),
-	PageUp:       key.NewBinding(key.WithKeys("pgup", "b"), key.WithHelp("pgup/b", "page up")),
-	PageDown:     key.NewBinding(key.WithKeys("pgdown", "f"), key.WithHelp("pgdn/f", "page down")),
+	Up:           key.NewBinding(key.WithKeys("up"), key.WithHelp("↑", "scroll up")),
+	Down:         key.NewBinding(key.WithKeys("down"), key.WithHelp("↓", "scroll down")),
+	PageUp:       key.NewBinding(key.WithKeys("pgup", "ctrl+u"), key.WithHelp("pgup", "page up")),
+	PageDown:     key.NewBinding(key.WithKeys("pgdown", "ctrl+d"), key.WithHelp("pgdn", "page down")),
 	Help:         key.NewBinding(key.WithKeys("f1"), key.WithHelp("f1", "toggle help")),
-	Quit:         key.NewBinding(key.WithKeys("ctrl+c", "q"), key.WithHelp("q/ctrl+c", "quit")),
+	Quit:         key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "quit")),
 	Submit:       key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
 	FocusNext:    key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "focus next")),
 	FocusPrev:    key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "focus prev")),
 	Copy:         key.NewBinding(key.WithKeys("ctrl+y"), key.WithHelp("ctrl+y", "copy chat")),
 	CopyCode:     key.NewBinding(key.WithKeys("ctrl+shift+c"), key.WithHelp("ctrl+shift+c", "copy code")),
 	ClearHistory: key.NewBinding(key.WithKeys("ctrl+l"), key.WithHelp("ctrl+l", "clear history")),
-	ResizeLeft:   key.NewBinding(key.WithKeys("["), key.WithHelp("[", "shrink left pane")),
-	ResizeRight:  key.NewBinding(key.WithKeys("]"), key.WithHelp("]", "expand left pane")),
+	ResizeLeft:   key.NewBinding(key.WithKeys("ctrl+left"), key.WithHelp("ctrl+←", "shrink left")),
+	ResizeRight:  key.NewBinding(key.WithKeys("ctrl+right"), key.WithHelp("ctrl+→", "expand left")),
 }
 
 // ============================================================================
@@ -921,6 +921,19 @@ func (m model) footerView() string {
 		statusText = " Disconnected "
 	}
 
+	// Animated kitten frames
+	kittenFrames := []string{
+		"🐱 ~",
+		"🐱  ~",
+		" 🐱 ~",
+		"  🐱~",
+		"   🐱",
+		"  🐱 ",
+		" 🐱  ",
+		"🐱   ",
+	}
+	kittenFrame := kittenFrames[m.gradientOffset%len(kittenFrames)]
+
 	m.help.Width = m.width
 	helpViewContent := ""
 	var helpHeight int
@@ -930,7 +943,7 @@ func (m model) footerView() string {
 	}
 
 	helpHint := " F1 Help "
-	statusWidth := m.width - runewidth.StringWidth(helpHint) - 2
+	statusWidth := m.width - runewidth.StringWidth(helpHint) - runewidth.StringWidth(kittenFrame) - 4
 
 	fullStatus := fmt.Sprintf("%s | %s", statusText, m.statusMessage)
 	if statusWidth < 0 {
@@ -943,7 +956,8 @@ func (m model) footerView() string {
 	statusLine := statusStyle.Width(m.width).Render(
 		lipgloss.JoinHorizontal(lipgloss.Left,
 			fullStatus,
-			lipgloss.PlaceHorizontal(m.width-runewidth.StringWidth(fullStatus)-runewidth.StringWidth(helpHint), lipgloss.Left, "", lipgloss.WithWhitespaceChars(" ")),
+			lipgloss.PlaceHorizontal(m.width-runewidth.StringWidth(fullStatus)-runewidth.StringWidth(helpHint)-runewidth.StringWidth(kittenFrame)-2, lipgloss.Left, "", lipgloss.WithWhitespaceChars(" ")),
+			lipgloss.NewStyle().Foreground(colorYellow).Render(kittenFrame),
 			subtleStyle.Render(helpHint),
 		),
 	)
