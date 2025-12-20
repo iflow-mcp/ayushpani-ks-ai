@@ -28,6 +28,11 @@ class ChatService:
         
         history = self.conversations[conversation_id]
         
+        # Keep only the last 20 messages to prevent token limit issues
+        if len(history) > 20:
+            history = history[-20:]
+            self.conversations[conversation_id] = history
+        
         # Add user message to history
         history.append({
             'role': 'user',
@@ -130,6 +135,11 @@ class ChatService:
             self.conversations[conversation_id] = []
         
         history = self.conversations[conversation_id]
+        
+        # Keep only the last 20 messages
+        if len(history) > 20:
+            history = history[-20:]
+            self.conversations[conversation_id] = history
         
         # Add user message to history
         history.append({

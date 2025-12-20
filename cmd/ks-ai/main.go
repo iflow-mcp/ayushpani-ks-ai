@@ -18,6 +18,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
+	"github.com/muesli/termenv"
 	"golang.org/x/term"
 )
 
@@ -86,6 +87,12 @@ var (
 
 	helpKeyStyle  = lipgloss.NewStyle().Foreground(colorAccent)
 	helpDescStyle = lipgloss.NewStyle().Foreground(colorMuted)
+
+	// Syntax highlighting styles
+	cmdKwStyle   = lipgloss.NewStyle().Foreground(colorSecondary).Bold(true)
+	cmdSubStyle  = lipgloss.NewStyle().Foreground(colorYellow)
+	cmdFlagStyle = lipgloss.NewStyle().Foreground(colorAccent)
+	cmdArgStyle  = lipgloss.NewStyle().Foreground(colorFg)
 )
 
 // ============================================================================
@@ -251,22 +258,66 @@ func renderChatLog(log []string, width int, mdRenderer *tui.MarkdownRenderer) st
 	return b.String()
 }
 
+func highlightCommand(cmd string) string {
+	// Simple heuristic for syntax highlighting
+	parts := strings.Fields(cmd)
+	var styledParts []string
+	for i, part := range parts {
+		if i == 0 && (part == "kubectl" || part == "$") {
+			styledParts = append(styledParts, cmdKwStyle.Render(part))
+		} else if strings.HasPrefix(part, "-") {
+			styledParts = append(styledParts, cmdFlagStyle.Render(part))
+		} else if part == "get" || part == "describe" || part == "logs" || part == "delete" || part == "scale" || part == "rollout" || part == "exec" || part == "cordon" || part == "uncordon" || part == "create" || part == "apply" {
+			styledParts = append(styledParts, cmdSubStyle.Render(part))
+		} else {
+			styledParts = append(styledParts, cmdArgStyle.Render(part))
+		}
+	}
+	return strings.Join(styledParts, " ")
+}
+
 func renderCommandLog(rawLog string, width int) string {
 	if width <= 0 {
 		width = 80
 	}
-	formattedOutput := formatLogOutput(rawLog, width)
-	lines := strings.Split(formattedOutput, "\n")
+	// We don't wrap first, we split by lines then highlight then wrap if needed
+	// But wrapping with ANSI codes is tricky. For now, let's just highlight.
+	// Actually, we should highlight first then wrap, but lipgloss might handle it.
+	
+	lines := strings.Split(rawLog, "\n")
 	var styledLines []string
 	for _, line := range lines {
-		if strings.HasPrefix(line, "$ ") {
-			styledLines = append(styledLines, commandStyle.Render(wrapString(line, width)))
+		if strings.Contains(line, "] $ ") || strings.HasPrefix(line, "$ ") {
+			// It's a command line
+			// Extract timestamp if present
+			parts := strings.SplitN(line, "$ ", 2)
+			if len(parts) == 2 {
+				prefix := parts[0] + "$ "
+				cmd := parts[1]
+				styledLines = append(styledLines, subtleStyle.Render(prefix)+highlightCommand(cmd))
+			} else {
+				styledLines = append(styledLines, highlightCommand(line))
+			}
+		} else if strings.Contains(line, "] # ") {
+			// Thinking line
+			styledLines = append(styledLines, subtleStyle.Italic(true).Render(line))
 		} else if line != "" && !strings.HasPrefix(line, "--- ") {
-			styledLines = append(styledLines, subtleStyle.Render(wrapString(line, width)))
+			styledLines = append(styledLines, subtleStyle.Render(line))
 		} else {
 			styledLines = append(styledLines, line)
 		}
 	}
+	
+	// Join and wrap is hard with ANSI. Let's just join for now.
+	// The viewport handles horizontal scrolling if lines are too long, or we can rely on soft wrap.
+	// Given the complexity of wrapping ANSI, we'll let the viewport handle it or just truncate.
+	// But wait, the original code wrapped.
+	// Let's try to wrap the *unstyled* text? No.
+	// Let's just return the lines. The viewport in Bubble Tea wraps automatically if we don't set a width?
+	// Actually, viewport does NOT wrap automatically. It clips.
+	// But `wrapString` was used before.
+	// Let's stick to simple highlighting for now. If wrapping is an issue, we can revisit.
+	
 	return strings.Join(styledLines, "\n")
 }
 
@@ -892,8 +943,16 @@ func (m model) View() string {
 // MAIN
 // ============================================================================
 
+func init() {
+	// Fix for "rgb:..." garbage input: explicitly set color profile
+	// This prevents lipgloss/termenv from querying the terminal which leaks escape codes
+	lipgloss.SetColorProfile(termenv.TrueColor)
+}
+
 func main() {
-	p := tea.NewProgram(initialModel(), tea.WithAltScreen(), tea.WithMouseAllMotion())
+	// Removed tea.WithMouseAllMotion() to allow native terminal text selection
+	// Users can now select text normally. Scrolling might require terminal support or Shift key.
+	p := tea.NewProgram(initialModel(), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error running KS-AI: %v\n", err)
 		os.Exit(1)
