@@ -5,6 +5,7 @@ import (
 	"io/ioutil"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -44,16 +45,17 @@ const (
 // ============================================================================
 
 var (
-	colorFg        = lipgloss.AdaptiveColor{Light: "#24292e", Dark: "#c9d1d9"}
-	colorBg        = lipgloss.AdaptiveColor{Light: "#ffffff", Dark: "#0d1117"}
-	colorMuted     = lipgloss.AdaptiveColor{Light: "#586069", Dark: "#8b949e"}
-	colorPrimary   = lipgloss.AdaptiveColor{Light: "#0366d6", Dark: "#58a6ff"}
-	colorSecondary = lipgloss.AdaptiveColor{Light: "#28a745", Dark: "#3fb950"}
-	colorAccent    = lipgloss.AdaptiveColor{Light: "#f66a0a", Dark: "#ffa657"}
-	colorYellow    = lipgloss.AdaptiveColor{Light: "#f9a825", Dark: "#e3b341"}
-	colorError     = lipgloss.AdaptiveColor{Light: "#d73a49", Dark: "#f85149"}
+	// Fixed dark mode colors - prevents terminal background query that causes garbage input
+	colorFg        = lipgloss.Color("#c9d1d9")
+	colorBg        = lipgloss.Color("#0d1117")
+	colorMuted     = lipgloss.Color("#8b949e")
+	colorPrimary   = lipgloss.Color("#58a6ff")
+	colorSecondary = lipgloss.Color("#3fb950")
+	colorAccent    = lipgloss.Color("#ffa657")
+	colorYellow    = lipgloss.Color("#e3b341")
+	colorError     = lipgloss.Color("#f85149")
 
-	baseStyle = lipgloss.NewStyle().Foreground(colorFg).Background(colorBg)
+	baseStyle = lipgloss.NewStyle().Foreground(colorFg)
 
 	headerStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#ffffff")).
@@ -63,7 +65,7 @@ var (
 
 	statusStyle = lipgloss.NewStyle().
 			Foreground(colorMuted).
-			Background(lipgloss.AdaptiveColor{Light: "#f6f8fa", Dark: "#161b22"}).
+			Background(lipgloss.Color("#161b22")).
 			Padding(0, 1)
 
 	paneBaseStyle = lipgloss.NewStyle().
@@ -168,6 +170,7 @@ type model struct {
 	kubeNamespace      string
 	markdownRenderer   *tui.MarkdownRenderer
 	lastCodeBlocks     []tui.CodeBlock
+	gradientOffset     int
 }
 
 // ============================================================================
@@ -182,6 +185,13 @@ type serverStatusMsg struct {
 }
 type commandUpdateMsg struct{}
 type clearStatusMsg struct{}
+type pulseMsg time.Time
+
+func tickPulse() tea.Cmd {
+	return tea.Tick(time.Millisecond*100, func(t time.Time) tea.Msg {
+		return pulseMsg(t)
+	})
+}
 
 // ============================================================================
 // HELPER FUNCTIONS
@@ -192,6 +202,26 @@ func wrapString(s string, width int) string {
 		return s
 	}
 	return runewidth.Wrap(s, width)
+}
+
+// stripOSC removes OSC escape sequences (like ]11;rgb:...) from input
+// These appear in VS Code terminal when it responds to color queries
+var oscRegex = regexp.MustCompile(`\]11;[^\x07\x1b]*[\x07\x1b\\]?|\x1b\][^\x07]*\x07?|rgb:[0-9a-fA-F/]+`)
+
+func stripOSC(s string) string {
+	// Remove OSC sequences
+	s = oscRegex.ReplaceAllString(s, "")
+	// Also remove any remaining garbage characters
+	s = strings.ReplaceAll(s, "]11;", "")
+	s = strings.ReplaceAll(s, "rgb:", "")
+	// Remove non-printable characters except newlines and tabs
+	var clean strings.Builder
+	for _, r := range s {
+		if r >= 32 || r == '\n' || r == '\t' {
+			clean.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(clean.String())
 }
 
 func formatLogOutput(raw string, width int) string {
@@ -400,7 +430,7 @@ func (m model) checkServerConnection() tea.Cmd {
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, m.checkServerConnection())
+	return tea.Batch(textarea.Blink, m.checkServerConnection(), tickPulse())
 }
 
 // ============================================================================
@@ -543,6 +573,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, spinnerCmd
 		}
 		return m, nil
+
+	case pulseMsg:
+		m.gradientOffset++
+		// Periodically clear garbage from textarea (VS Code terminal issue)
+		if m.gradientOffset%10 == 0 {
+			currentVal := m.chatInput.Value()
+			if strings.Contains(currentVal, "]11;") || strings.Contains(currentVal, "rgb:") {
+				m.chatInput.Reset()
+			}
+		}
+		return m, tickPulse()
 
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -703,7 +744,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.focus == focusChatInput {
 				switch {
 				case key.Matches(msg, m.keys.Submit):
-					userMsg := strings.TrimSpace(m.chatInput.Value())
+					// Strip OSC escape sequences (garbage from VS Code terminal)
+					userMsg := stripOSC(m.chatInput.Value())
 					if userMsg != "" {
 						m.chatLog = append(m.chatLog, "[You] "+userMsg)
 						m.renderedChatLog = renderChatLog(m.chatLog, m.chatView.Width, m.markdownRenderer)
@@ -772,26 +814,31 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // ============================================================================
 
 func (m model) headerView() string {
-	title := " KS-AI "
-	context := fmt.Sprintf(" Ctx: %s ", m.kubeContext)
-	namespace := fmt.Sprintf(" Ns: %s ", m.kubeNamespace)
+	// Simple, reliable header
+	title := lipgloss.NewStyle().
+		Background(lipgloss.Color("#58a6ff")).
+		Foreground(lipgloss.Color("#ffffff")).
+		Bold(true).
+		Padding(0, 1).
+		Render(" KS-AI ")
 
-	titleWidth := runewidth.StringWidth(title)
-	contextWidth := runewidth.StringWidth(context)
-	namespaceWidth := runewidth.StringWidth(namespace)
-	spacerWidth := m.width - titleWidth - contextWidth - namespaceWidth
+	context := headerStyle.Render(fmt.Sprintf(" Ctx: %s ", m.kubeContext))
+	namespace := headerStyle.Render(fmt.Sprintf(" Ns: %s ", m.kubeNamespace))
 
+	// Fill remaining width
+	usedWidth := runewidth.StringWidth(" KS-AI ") + 2 + 
+		runewidth.StringWidth(fmt.Sprintf(" Ctx: %s ", m.kubeContext)) + 2 +
+		runewidth.StringWidth(fmt.Sprintf(" Ns: %s ", m.kubeNamespace)) + 2
+	spacerWidth := m.width - usedWidth
 	if spacerWidth < 0 {
 		spacerWidth = 0
 	}
 
-	return headerStyle.Width(m.width).Render(
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			title,
-			lipgloss.PlaceHorizontal(spacerWidth, lipgloss.Left, "", lipgloss.WithWhitespaceChars(" ")),
-			context,
-			namespace,
-		),
+	return lipgloss.JoinHorizontal(lipgloss.Left,
+		title,
+		headerStyle.Width(spacerWidth).Render(""),
+		context,
+		namespace,
 	)
 }
 
@@ -807,7 +854,17 @@ func (m model) footerView() string {
 		mode = "Ready"
 	}
 
-	statusText := fmt.Sprintf(" %s ", mode)
+	// Calculate scroll percentage
+	scrollPct := 0
+	if m.chatView.TotalLineCount() > 0 {
+		scrollPct = int(float64(m.chatView.YOffset) / float64(max(1, m.chatView.TotalLineCount()-m.chatView.Height)) * 100)
+		if scrollPct > 100 {
+			scrollPct = 100
+		}
+	}
+	scrollInfo := fmt.Sprintf(" [%d%%] ", scrollPct)
+
+	statusText := fmt.Sprintf(" %s %s", mode, scrollInfo)
 	if !m.connected {
 		statusText = " Disconnected "
 	}
@@ -944,9 +1001,14 @@ func (m model) View() string {
 // ============================================================================
 
 func init() {
-	// Fix for "rgb:..." garbage input: explicitly set color profile
-	// This prevents lipgloss/termenv from querying the terminal which leaks escape codes
+	// CRITICAL: Set environment variable BEFORE any termenv/lipgloss code runs
+	// This tells termenv the foreground/background colors without querying the terminal
+	// Format: "foreground;background" where 0=black, 15=white
+	os.Setenv("COLORFGBG", "15;0") // White on black (dark background)
+	
+	// Also set these for good measure
 	lipgloss.SetColorProfile(termenv.TrueColor)
+	lipgloss.SetHasDarkBackground(true)
 }
 
 func main() {

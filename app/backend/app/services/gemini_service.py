@@ -1,10 +1,15 @@
 import os
 import json
+import time
 from google import genai
 from typing import List, Dict, Any, Optional
 from app.config import config
 
 class GeminiService:
+    # Rate limiting: minimum seconds between API calls
+    MIN_CALL_INTERVAL = 0.5
+    _last_call_time = 0.0
+    
     def __init__(self, api_key: Optional[str] = None):
         self.api_key = api_key or config.GOOGLE_API_KEY
         self.client = genai.Client(api_key=self.api_key)
@@ -135,6 +140,12 @@ class GeminiService:
                           tools: List[Dict]):
         """Generate response with tool support"""
         try:
+            # Rate limiting: ensure minimum interval between API calls
+            elapsed = time.time() - GeminiService._last_call_time
+            if elapsed < self.MIN_CALL_INTERVAL:
+                time.sleep(self.MIN_CALL_INTERVAL - elapsed)
+            GeminiService._last_call_time = time.time()
+            
             # Format tools for Gemini
             gemini_tools = self._format_tools_for_gemini(tools)
             
