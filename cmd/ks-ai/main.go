@@ -114,6 +114,8 @@ type keyMap struct {
 	Copy          key.Binding
 	CopyCode      key.Binding
 	ClearHistory  key.Binding
+	ResizeLeft    key.Binding
+	ResizeRight   key.Binding
 }
 
 func (k keyMap) ShortHelp() []key.Binding {
@@ -123,7 +125,7 @@ func (k keyMap) ShortHelp() []key.Binding {
 func (k keyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown},
-		{k.FocusNext, k.FocusPrev},
+		{k.FocusNext, k.FocusPrev, k.ResizeLeft, k.ResizeRight},
 		{k.Submit, k.Copy, k.CopyCode},
 		{k.ClearHistory, k.Help, k.Quit},
 	}
@@ -142,6 +144,8 @@ var keys = keyMap{
 	Copy:         key.NewBinding(key.WithKeys("ctrl+y"), key.WithHelp("ctrl+y", "copy chat")),
 	CopyCode:     key.NewBinding(key.WithKeys("ctrl+shift+c"), key.WithHelp("ctrl+shift+c", "copy code")),
 	ClearHistory: key.NewBinding(key.WithKeys("ctrl+l"), key.WithHelp("ctrl+l", "clear history")),
+	ResizeLeft:   key.NewBinding(key.WithKeys("["), key.WithHelp("[", "shrink left pane")),
+	ResizeRight:  key.NewBinding(key.WithKeys("]"), key.WithHelp("]", "expand left pane")),
 }
 
 // ============================================================================
@@ -171,6 +175,7 @@ type model struct {
 	markdownRenderer   *tui.MarkdownRenderer
 	lastCodeBlocks     []tui.CodeBlock
 	gradientOffset     int
+	paneRatio          float64 // 0.0-1.0 ratio for left pane width (default 0.5)
 }
 
 // ============================================================================
@@ -419,6 +424,7 @@ func initialModel() model {
 		kubeContext:      "unknown",
 		kubeNamespace:    "unknown",
 		markdownRenderer: mdRenderer,
+		paneRatio:        0.5,
 	}
 }
 
@@ -595,7 +601,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		paneHeight := availableHeight
 
-		leftPaneWidth := m.width / 2
+		leftPaneWidth := int(float64(m.width) * m.paneRatio)
 		rightPaneWidth := m.width - leftPaneWidth
 
 		leftInnerWidth := leftPaneWidth - 2
@@ -659,7 +665,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.chatView.LineDown(3)
 			}
 		case tea.MouseLeft:
-			leftPaneWidth := m.width / 2
+			leftPaneWidth := int(float64(m.width) * m.paneRatio)
 			if msg.X < leftPaneWidth {
 				if m.focus != focusChatInput {
 					m.focus = focusChatInput
@@ -737,6 +743,52 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					cmds = append(cmds, func() tea.Msg { return tea.WindowSizeMsg{Width: w, Height: h} })
 				}
 				return m, tea.Batch(cmds...)
+
+			case key.Matches(msg, m.keys.ResizeLeft):
+				m.paneRatio -= 0.05
+				if m.paneRatio < 0.2 {
+					m.paneRatio = 0.2
+				}
+				return m, nil
+
+			case key.Matches(msg, m.keys.ResizeRight):
+				m.paneRatio += 0.05
+				if m.paneRatio > 0.8 {
+					m.paneRatio = 0.8
+				}
+				return m, nil
+
+			case key.Matches(msg, m.keys.Up):
+				if m.focus == focusChatInput {
+					m.chatView.LineUp(1)
+				} else {
+					m.logView.LineUp(1)
+				}
+				return m, nil
+
+			case key.Matches(msg, m.keys.Down):
+				if m.focus == focusChatInput {
+					m.chatView.LineDown(1)
+				} else {
+					m.logView.LineDown(1)
+				}
+				return m, nil
+
+			case key.Matches(msg, m.keys.PageUp):
+				if m.focus == focusChatInput {
+					m.chatView.HalfViewUp()
+				} else {
+					m.logView.HalfViewUp()
+				}
+				return m, nil
+
+			case key.Matches(msg, m.keys.PageDown):
+				if m.focus == focusChatInput {
+					m.chatView.HalfViewDown()
+				} else {
+					m.logView.HalfViewDown()
+				}
+				return m, nil
 			}
 		}
 
@@ -922,7 +974,7 @@ func (m model) View() string {
 		availableHeight = 0
 	}
 	paneHeight := availableHeight
-	leftPaneWidth := m.width / 2
+	leftPaneWidth := int(float64(m.width) * m.paneRatio)
 	rightPaneWidth := m.width - leftPaneWidth
 
 	leftInnerWidth := leftPaneWidth - 2
