@@ -1,5 +1,7 @@
 """
 MCP Client with Together AI - STREAMING VERSION (FIXED)
+This is the alternative "Brain" and is not part of the primary
+Go TUI -> Gemini stack. It is preserved as-is.
 """
 
 import asyncio

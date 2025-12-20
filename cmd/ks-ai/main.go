@@ -1,0 +1,877 @@
+package main
+
+import (
+	"fmt"
+	"io/ioutil"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/ayush/ks-ai/internal/tui"
+
+	"github.com/charmbracelet/bubbles/help"
+	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
+	"golang.org/x/term"
+)
+
+// ============================================================================
+// TYPES & CONSTANTS
+// ============================================================================
+
+type focusState int
+
+const (
+	focusChatInput focusState = iota
+	focusLogView
+)
+
+const (
+	commandLogFile = "/tmp/ks-ai-commands.log"
+	tabSpaces      = 4
+	aiServerURL    = "http://localhost:8001"
+)
+
+// ============================================================================
+// STYLES
+// ============================================================================
+
+var (
+	colorFg        = lipgloss.AdaptiveColor{Light: "#24292e", Dark: "#c9d1d9"}
+	colorBg        = lipgloss.AdaptiveColor{Light: "#ffffff", Dark: "#0d1117"}
+	colorMuted     = lipgloss.AdaptiveColor{Light: "#586069", Dark: "#8b949e"}
+	colorPrimary   = lipgloss.AdaptiveColor{Light: "#0366d6", Dark: "#58a6ff"}
+	colorSecondary = lipgloss.AdaptiveColor{Light: "#28a745", Dark: "#3fb950"}
+	colorAccent    = lipgloss.AdaptiveColor{Light: "#f66a0a", Dark: "#ffa657"}
+	colorYellow    = lipgloss.AdaptiveColor{Light: "#f9a825", Dark: "#e3b341"}
+	colorError     = lipgloss.AdaptiveColor{Light: "#d73a49", Dark: "#f85149"}
+
+	baseStyle = lipgloss.NewStyle().Foreground(colorFg).Background(colorBg)
+
+	headerStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#ffffff")).
+			Background(colorPrimary).
+			Bold(true).
+			Padding(0, 1)
+
+	statusStyle = lipgloss.NewStyle().
+			Foreground(colorMuted).
+			Background(lipgloss.AdaptiveColor{Light: "#f6f8fa", Dark: "#161b22"}).
+			Padding(0, 1)
+
+	paneBaseStyle = lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(colorMuted)
+
+	paneActiveStyle = paneBaseStyle.Copy().
+			BorderForeground(colorPrimary).
+			Border(lipgloss.RoundedBorder())
+
+	titleStyle = lipgloss.NewStyle().
+			Bold(true).
+			Padding(0, 1).
+			Foreground(colorPrimary)
+
+	aiStyle      = lipgloss.NewStyle().Foreground(colorSecondary)
+	userStyle    = lipgloss.NewStyle().Foreground(colorAccent)
+	subtleStyle  = lipgloss.NewStyle().Foreground(colorMuted)
+	commandStyle = lipgloss.NewStyle().Foreground(colorYellow)
+	errorStyle   = lipgloss.NewStyle().Foreground(colorError).Bold(true)
+
+	helpKeyStyle  = lipgloss.NewStyle().Foreground(colorAccent)
+	helpDescStyle = lipgloss.NewStyle().Foreground(colorMuted)
+)
+
+// ============================================================================
+// KEY BINDINGS
+// ============================================================================
+
+type keyMap struct {
+	Up            key.Binding
+	Down          key.Binding
+	PageUp        key.Binding
+	PageDown      key.Binding
+	Help          key.Binding
+	Quit          key.Binding
+	Submit        key.Binding
+	FocusNext     key.Binding
+	FocusPrev     key.Binding
+	Copy          key.Binding
+	CopyCode      key.Binding
+	ClearHistory  key.Binding
+}
+
+func (k keyMap) ShortHelp() []key.Binding {
+	return []key.Binding{k.Help, k.Quit}
+}
+
+func (k keyMap) FullHelp() [][]key.Binding {
+	return [][]key.Binding{
+		{k.Up, k.Down, k.PageUp, k.PageDown},
+		{k.FocusNext, k.FocusPrev},
+		{k.Submit, k.Copy, k.CopyCode},
+		{k.ClearHistory, k.Help, k.Quit},
+	}
+}
+
+var keys = keyMap{
+	Up:           key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "scroll up")),
+	Down:         key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "scroll down")),
+	PageUp:       key.NewBinding(key.WithKeys("pgup", "b"), key.WithHelp("pgup/b", "page up")),
+	PageDown:     key.NewBinding(key.WithKeys("pgdown", "f"), key.WithHelp("pgdn/f", "page down")),
+	Help:         key.NewBinding(key.WithKeys("f1"), key.WithHelp("f1", "toggle help")),
+	Quit:         key.NewBinding(key.WithKeys("ctrl+c", "q"), key.WithHelp("q/ctrl+c", "quit")),
+	Submit:       key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
+	FocusNext:    key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "focus next")),
+	FocusPrev:    key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "focus prev")),
+	Copy:         key.NewBinding(key.WithKeys("ctrl+y"), key.WithHelp("ctrl+y", "copy chat")),
+	CopyCode:     key.NewBinding(key.WithKeys("ctrl+shift+c"), key.WithHelp("ctrl+shift+c", "copy code")),
+	ClearHistory: key.NewBinding(key.WithKeys("ctrl+l"), key.WithHelp("ctrl+l", "clear history")),
+}
+
+// ============================================================================
+// MODEL
+// ============================================================================
+
+type model struct {
+	width, height      int
+	chatInput          textarea.Model
+	chatView           viewport.Model
+	logView            viewport.Model
+	help               help.Model
+	keys               keyMap
+	chatLog            []string
+	renderedChatLog    string
+	mcpClient          *tui.MCPClient
+	ready              bool
+	connected          bool
+	processing         bool
+	lastCommandLog     string
+	renderedCommandLog string
+	statusMessage      string
+	focus              focusState
+	kubeContext        string
+	kubeNamespace      string
+	markdownRenderer   *tui.MarkdownRenderer
+	lastCodeBlocks     []tui.CodeBlock
+}
+
+// ============================================================================
+// MESSAGES
+// ============================================================================
+
+type aiResponseMsg struct{ content string }
+type errorMsg struct{ err error }
+type serverStatusMsg struct {
+	connected bool
+	err       error
+}
+type commandUpdateMsg struct{}
+type clearStatusMsg struct{}
+
+// ============================================================================
+// HELPER FUNCTIONS
+// ============================================================================
+
+func wrapString(s string, width int) string {
+	if width <= 0 || runewidth.StringWidth(s) <= width {
+		return s
+	}
+	return runewidth.Wrap(s, width)
+}
+
+func formatLogOutput(raw string, width int) string {
+	lines := strings.Split(raw, "\n")
+	var processedLines []string
+	for _, line := range lines {
+		expanded := strings.ReplaceAll(line, "\t", strings.Repeat(" ", tabSpaces))
+		processedLines = append(processedLines, expanded)
+	}
+	return strings.Join(processedLines, "\n")
+}
+
+func renderChatLog(log []string, width int, mdRenderer *tui.MarkdownRenderer) string {
+	if width <= 0 {
+		width = 80
+	}
+	var b strings.Builder
+
+	for i, line := range log {
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+
+		prefixWidth := 0
+		styledPrefix := ""
+		content := line
+
+		if strings.HasPrefix(line, "[AI]") {
+			content = strings.TrimPrefix(line, "[AI] ")
+
+			if mdRenderer != nil && tui.DetectMarkdown(content) {
+				rendered, err := mdRenderer.Render(content)
+				if err == nil {
+					styledPrefix = aiStyle.Render("🤖 AI:") + "\n\n"
+					b.WriteString(styledPrefix + rendered)
+					continue
+				}
+			}
+
+			styledPrefix = aiStyle.Render("[AI]") + ": "
+			prefixWidth = 5
+		} else if strings.HasPrefix(line, "[You]") {
+			styledPrefix = userStyle.Render("[You]") + ": "
+			content = strings.TrimPrefix(line, "[You] ")
+			prefixWidth = 6
+		} else if strings.HasPrefix(line, "[ERR]") {
+			styledPrefix = errorStyle.Render("[ERR]") + ": "
+			content = strings.TrimPrefix(line, "[ERR] ")
+			prefixWidth = 6
+		} else if strings.HasPrefix(line, "[SYS]") {
+			styledPrefix = subtleStyle.Render("[SYS]") + ": "
+			content = strings.TrimPrefix(line, "[SYS] ")
+			prefixWidth = 6
+		}
+
+		wrapWidth := width - prefixWidth
+		if wrapWidth < 0 {
+			wrapWidth = 0
+		}
+		wrappedContent := wrapString(content, wrapWidth)
+		b.WriteString(styledPrefix + wrappedContent)
+	}
+
+	return b.String()
+}
+
+func renderCommandLog(rawLog string, width int) string {
+	if width <= 0 {
+		width = 80
+	}
+	formattedOutput := formatLogOutput(rawLog, width)
+	lines := strings.Split(formattedOutput, "\n")
+	var styledLines []string
+	for _, line := range lines {
+		if strings.HasPrefix(line, "$ ") {
+			styledLines = append(styledLines, commandStyle.Render(wrapString(line, width)))
+		} else if line != "" && !strings.HasPrefix(line, "--- ") {
+			styledLines = append(styledLines, subtleStyle.Render(wrapString(line, width)))
+		} else {
+			styledLines = append(styledLines, line)
+		}
+	}
+	return strings.Join(styledLines, "\n")
+}
+
+func copyToClipboard(text string) error {
+	commands := [][]string{
+		{"xclip", "-selection", "clipboard"},
+		{"xsel", "--clipboard", "--input"},
+		{"wl-copy"},
+		{"pbcopy"},
+	}
+
+	for _, cmd := range commands {
+		command := exec.Command(cmd[0], cmd[1:]...)
+		command.Stdin = strings.NewReader(text)
+		if err := command.Run(); err == nil {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("clipboard not available (install xclip/xsel/wl-clipboard)")
+}
+
+// ============================================================================
+// INITIALIZATION
+// ============================================================================
+
+func initialModel() model {
+	ti := textarea.New()
+	ti.Placeholder = "Connecting..."
+	ti.CharLimit = 500
+	ti.ShowLineNumbers = false
+	ti.SetHeight(1)
+	ti.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	ti.BlurredStyle.CursorLine = lipgloss.NewStyle()
+	ti.Prompt = ""
+	ti.FocusedStyle.Prompt = baseStyle.Foreground(colorPrimary)
+	ti.BlurredStyle.Prompt = baseStyle.Foreground(colorMuted)
+	ti.Blur()
+
+	f, err := os.Create(commandLogFile)
+	if err == nil {
+		_, _ = f.WriteString("--- KS-AI Command Log ---\n")
+		_ = f.Close()
+	}
+
+	h := help.New()
+	h.Styles.ShortKey = helpKeyStyle
+	h.Styles.ShortDesc = helpDescStyle
+	h.Styles.FullKey = helpKeyStyle
+	h.Styles.FullDesc = helpDescStyle
+	h.Styles.FullSeparator = subtleStyle
+
+	mdRenderer, _ := tui.NewMarkdownRenderer(80)
+
+	return model{
+		chatInput:        ti,
+		chatLog:          []string{"[SYS] Connecting to AI server..."},
+		mcpClient:        tui.NewMCPClient(aiServerURL),
+		statusMessage:    "Connecting...",
+		keys:             keys,
+		help:             h,
+		focus:            focusChatInput,
+		kubeContext:      "unknown",
+		kubeNamespace:    "unknown",
+		markdownRenderer: mdRenderer,
+	}
+}
+
+func (m model) checkServerConnection() tea.Cmd {
+	return func() tea.Msg {
+		err := m.mcpClient.Ping()
+		return serverStatusMsg{connected: err == nil, err: err}
+	}
+}
+
+func (m model) Init() tea.Cmd {
+	return tea.Batch(textarea.Blink, m.checkServerConnection())
+}
+
+// ============================================================================
+// COMMANDS
+// ============================================================================
+
+func pollCommandLog() tea.Cmd {
+	return tea.Tick(500*time.Millisecond, func(t time.Time) tea.Msg {
+		return commandUpdateMsg{}
+	})
+}
+
+func clearStatusAfterDelay() tea.Cmd {
+	return tea.Tick(2*time.Second, func(t time.Time) tea.Msg {
+		return clearStatusMsg{}
+	})
+}
+
+func callAIStream(client *tui.MCPClient, question string) tea.Cmd {
+	return func() tea.Msg {
+		var finalResponse strings.Builder
+		err := client.SendMessage(
+			question,
+			func(chunk string) {
+				finalResponse.WriteString(chunk)
+			},
+			func(command string) {},
+		)
+
+		if err != nil {
+			return errorMsg{err: err}
+		}
+
+		response := strings.TrimSpace(finalResponse.String())
+		if response == "" {
+			logData, _ := ioutil.ReadFile(commandLogFile)
+			if len(logData) > 100 {
+				return aiResponseMsg{content: "(Action completed, see command log)"}
+			}
+			return errorMsg{err: fmt.Errorf("empty response received")}
+		}
+		return aiResponseMsg{content: response}
+	}
+}
+
+// ============================================================================
+// UPDATE
+// ============================================================================
+
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	var cmds []tea.Cmd
+
+	switch msg := msg.(type) {
+	case serverStatusMsg:
+		if !msg.connected {
+			errMsg := fmt.Sprintf("Failed to connect to AI server at %s", aiServerURL)
+			m.statusMessage = "Connection Failed"
+			m.chatLog = append(m.chatLog, "[ERR] "+errMsg)
+			m.chatInput.Placeholder = "Connection failed."
+			m.connected = false
+		} else {
+			m.statusMessage = "Connected | Ready"
+			m.chatLog = append(m.chatLog, "[SYS] Connected! Ask about Kubernetes.")
+			m.chatInput.Placeholder = "Ask about Kubernetes..."
+			m.connected = true
+			m.chatInput.Focus()
+			cmds = append(cmds, pollCommandLog())
+		}
+		m.renderedChatLog = renderChatLog(m.chatLog, m.chatView.Width, m.markdownRenderer)
+		m.chatView.SetContent(m.renderedChatLog)
+		m.chatView.GotoBottom()
+		if m.connected {
+			cmds = append(cmds, textarea.Blink)
+		}
+		return m, tea.Batch(cmds...)
+
+	case commandUpdateMsg:
+		if m.connected {
+			data, err := ioutil.ReadFile(commandLogFile)
+			logContent := string(data)
+			if err == nil && logContent != m.lastCommandLog {
+				m.lastCommandLog = logContent
+				m.renderedCommandLog = renderCommandLog(logContent, m.logView.Width)
+				m.logView.SetContent(m.renderedCommandLog)
+				if m.focus == focusLogView || !m.processing {
+					m.logView.GotoBottom()
+				}
+			}
+			cmds = append(cmds, pollCommandLog())
+		}
+		return m, tea.Batch(cmds...)
+
+	case aiResponseMsg:
+		m.processing = false
+		m.statusMessage = "Ready"
+		m.chatLog = append(m.chatLog, "[AI] "+msg.content)
+		m.renderedChatLog = renderChatLog(m.chatLog, m.chatView.Width, m.markdownRenderer)
+		m.chatView.SetContent(m.renderedChatLog)
+		m.chatView.GotoBottom()
+
+		// Extract code blocks for copy
+		m.lastCodeBlocks = tui.ExtractCodeBlocks(msg.content)
+
+		m.focus = focusChatInput
+		m.chatInput.Focus()
+		cmds = append(cmds, textarea.Blink)
+		return m, tea.Batch(cmds...)
+
+	case errorMsg:
+		m.processing = false
+		m.statusMessage = "Error"
+		m.chatLog = append(m.chatLog, "[ERR] "+msg.err.Error())
+		m.renderedChatLog = renderChatLog(m.chatLog, m.chatView.Width, m.markdownRenderer)
+		m.chatView.SetContent(m.renderedChatLog)
+		m.chatView.GotoBottom()
+		m.focus = focusChatInput
+		m.chatInput.Focus()
+		cmds = append(cmds, textarea.Blink)
+		return m, tea.Batch(cmds...)
+
+	case clearStatusMsg:
+		if strings.Contains(m.statusMessage, "Copied") || strings.Contains(m.statusMessage, "Copy") {
+			m.statusMessage = "Ready"
+		}
+		return m, nil
+
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		headerHeight := lipgloss.Height(m.headerView())
+		footerHeight := lipgloss.Height(m.footerView())
+		availableHeight := m.height - headerHeight - footerHeight
+		if availableHeight < 0 {
+			availableHeight = 0
+		}
+		paneHeight := availableHeight
+
+		leftPaneWidth := m.width / 2
+		rightPaneWidth := m.width - leftPaneWidth
+
+		leftInnerWidth := leftPaneWidth - 2
+		rightInnerWidth := rightPaneWidth - 2
+		if leftInnerWidth < 0 {
+			leftInnerWidth = 0
+		}
+		if rightInnerWidth < 0 {
+			rightInnerWidth = 0
+		}
+
+		chatInputHeight := m.chatInput.Height()
+		chatViewHeight := paneHeight - 1 - chatInputHeight - 1
+		logViewHeight := paneHeight - 1
+
+		if chatViewHeight < 0 {
+			chatViewHeight = 0
+		}
+		if logViewHeight < 0 {
+			logViewHeight = 0
+		}
+
+		if !m.ready {
+			m.chatView = viewport.New(leftInnerWidth, chatViewHeight)
+			m.logView = viewport.New(rightInnerWidth, logViewHeight)
+			m.chatView.YPosition = 0
+			m.logView.YPosition = 0
+			m.ready = true
+		} else {
+			m.chatView.Width = leftInnerWidth
+			m.chatView.Height = chatViewHeight
+			m.logView.Width = rightInnerWidth
+			m.logView.Height = logViewHeight
+		}
+		m.chatInput.SetWidth(leftInnerWidth)
+		m.help.Width = m.width
+
+		if m.markdownRenderer != nil {
+			m.markdownRenderer.UpdateWidth(leftInnerWidth)
+		}
+
+		m.renderedChatLog = renderChatLog(m.chatLog, leftInnerWidth, m.markdownRenderer)
+		m.renderedCommandLog = renderCommandLog(m.lastCommandLog, rightInnerWidth)
+		m.chatView.SetContent(m.renderedChatLog)
+		m.logView.SetContent(m.renderedCommandLog)
+		m.chatView.GotoBottom()
+		m.logView.GotoBottom()
+
+	case tea.MouseMsg:
+		switch msg.Type {
+		case tea.MouseWheelUp:
+			if m.focus == focusLogView {
+				m.logView.LineUp(3)
+			} else {
+				m.chatView.LineUp(3)
+			}
+		case tea.MouseWheelDown:
+			if m.focus == focusLogView {
+				m.logView.LineDown(3)
+			} else {
+				m.chatView.LineDown(3)
+			}
+		case tea.MouseLeft:
+			leftPaneWidth := m.width / 2
+			if msg.X < leftPaneWidth {
+				if m.focus != focusChatInput {
+					m.focus = focusChatInput
+					m.chatInput.Focus()
+					cmds = append(cmds, textarea.Blink)
+				}
+			} else {
+				if m.focus != focusLogView {
+					m.focus = focusLogView
+					m.chatInput.Blur()
+				}
+			}
+		}
+		m.chatView, cmd = m.chatView.Update(msg)
+		cmds = append(cmds, cmd)
+		m.logView, cmd = m.logView.Update(msg)
+		cmds = append(cmds, cmd)
+		return m, tea.Batch(cmds...)
+
+	case tea.KeyMsg:
+		if !m.processing {
+			switch {
+			case key.Matches(msg, m.keys.Quit):
+				return m, tea.Quit
+
+			case key.Matches(msg, m.keys.Copy):
+				var chatText strings.Builder
+				for _, line := range m.chatLog {
+					chatText.WriteString(line)
+					chatText.WriteString("\n")
+				}
+
+				err := copyToClipboard(chatText.String())
+				if err == nil {
+					m.statusMessage = "✓ Chat copied to clipboard!"
+				} else {
+					m.statusMessage = "Install xclip: sudo apt install xclip"
+				}
+
+				cmds = append(cmds, clearStatusAfterDelay())
+				return m, tea.Batch(cmds...)
+
+			case key.Matches(msg, m.keys.CopyCode):
+				if len(m.lastCodeBlocks) > 0 {
+					code := m.lastCodeBlocks[0].Content
+					err := copyToClipboard(code)
+					if err == nil {
+						lines := strings.Count(code, "\n") + 1
+						m.statusMessage = fmt.Sprintf("✓ Copied %d lines!", lines)
+					} else {
+						m.statusMessage = "Install xclip: sudo apt install xclip"
+					}
+					cmds = append(cmds, clearStatusAfterDelay())
+				} else {
+					m.statusMessage = "No code blocks in last response"
+					cmds = append(cmds, clearStatusAfterDelay())
+				}
+				return m, tea.Batch(cmds...)
+
+			case key.Matches(msg, m.keys.ClearHistory):
+				if m.mcpClient != nil {
+					go m.mcpClient.ClearHistory()
+					m.chatLog = []string{"[SYS] Conversation history cleared"}
+					m.renderedChatLog = renderChatLog(m.chatLog, m.chatView.Width, m.markdownRenderer)
+					m.chatView.SetContent(m.renderedChatLog)
+					m.statusMessage = "History cleared"
+					cmds = append(cmds, clearStatusAfterDelay())
+				}
+				return m, tea.Batch(cmds...)
+
+			case key.Matches(msg, m.keys.Help):
+				m.help.ShowAll = !m.help.ShowAll
+				w, h, err := term.GetSize(int(os.Stdout.Fd()))
+				if err == nil {
+					cmds = append(cmds, func() tea.Msg { return tea.WindowSizeMsg{Width: w, Height: h} })
+				}
+				return m, tea.Batch(cmds...)
+			}
+		}
+
+		if m.connected && !m.processing {
+			if m.focus == focusChatInput {
+				switch {
+				case key.Matches(msg, m.keys.Submit):
+					userMsg := strings.TrimSpace(m.chatInput.Value())
+					if userMsg != "" {
+						m.chatLog = append(m.chatLog, "[You] "+userMsg)
+						m.renderedChatLog = renderChatLog(m.chatLog, m.chatView.Width, m.markdownRenderer)
+						m.chatView.SetContent(m.renderedChatLog)
+						m.chatView.GotoBottom()
+
+						m.chatInput.Reset()
+						m.processing = true
+						m.statusMessage = "Processing..."
+						cmds = append(cmds, callAIStream(m.mcpClient, userMsg))
+						return m, tea.Batch(cmds...)
+					}
+
+				case key.Matches(msg, m.keys.FocusNext):
+					m.focus = focusLogView
+					m.chatInput.Blur()
+					return m, nil
+
+				default:
+					m.chatInput, cmd = m.chatInput.Update(msg)
+					cmds = append(cmds, cmd)
+					return m, tea.Batch(cmds...)
+				}
+			} else if m.focus == focusLogView {
+				switch {
+				case key.Matches(msg, m.keys.FocusNext):
+					m.focus = focusChatInput
+					m.chatInput.Focus()
+					cmds = append(cmds, textarea.Blink)
+					return m, tea.Batch(cmds...)
+
+				case key.Matches(msg, m.keys.FocusPrev):
+					m.focus = focusChatInput
+					m.chatInput.Focus()
+					cmds = append(cmds, textarea.Blink)
+					return m, tea.Batch(cmds...)
+
+				case key.Matches(msg, m.keys.Up, m.keys.Down, m.keys.PageUp, m.keys.PageDown):
+					m.logView, cmd = m.logView.Update(msg)
+					cmds = append(cmds, cmd)
+					return m, tea.Batch(cmds...)
+				}
+			}
+		} else if m.processing && key.Matches(msg, m.keys.Quit) {
+			return m, tea.Quit
+		}
+	}
+
+	if m.focus == focusChatInput {
+		_, isKey := msg.(tea.KeyMsg)
+		if !isKey {
+			m.chatInput, cmd = m.chatInput.Update(msg)
+			cmds = append(cmds, cmd)
+		}
+	}
+	m.chatView, cmd = m.chatView.Update(msg)
+	cmds = append(cmds, cmd)
+	m.logView, cmd = m.logView.Update(msg)
+	cmds = append(cmds, cmd)
+
+	return m, tea.Batch(cmds...)
+}
+
+// ============================================================================
+// VIEW
+// ============================================================================
+
+func (m model) headerView() string {
+	title := " KS-AI "
+	context := fmt.Sprintf(" Ctx: %s ", m.kubeContext)
+	namespace := fmt.Sprintf(" Ns: %s ", m.kubeNamespace)
+
+	titleWidth := runewidth.StringWidth(title)
+	contextWidth := runewidth.StringWidth(context)
+	namespaceWidth := runewidth.StringWidth(namespace)
+	spacerWidth := m.width - titleWidth - contextWidth - namespaceWidth
+
+	if spacerWidth < 0 {
+		spacerWidth = 0
+	}
+
+	return headerStyle.Width(m.width).Render(
+		lipgloss.JoinHorizontal(lipgloss.Left,
+			title,
+			lipgloss.PlaceHorizontal(spacerWidth, lipgloss.Left, "", lipgloss.WithWhitespaceChars(" ")),
+			context,
+			namespace,
+		),
+	)
+}
+
+func (m model) footerView() string {
+	var mode string
+	if m.processing {
+		mode = "Processing..."
+	} else if m.focus == focusChatInput {
+		mode = "Input"
+	} else if m.focus == focusLogView {
+		mode = "Log View"
+	} else {
+		mode = "Ready"
+	}
+
+	statusText := fmt.Sprintf(" %s ", mode)
+	if !m.connected {
+		statusText = " Disconnected "
+	}
+
+	m.help.Width = m.width
+	helpViewContent := ""
+	var helpHeight int
+	if m.help.ShowAll {
+		helpViewContent = m.help.View(m.keys)
+		helpHeight = lipgloss.Height(helpViewContent)
+	}
+
+	helpHint := " F1 Help "
+	statusWidth := m.width - runewidth.StringWidth(helpHint) - 2
+
+	fullStatus := fmt.Sprintf("%s | %s", statusText, m.statusMessage)
+	if statusWidth < 0 {
+		statusWidth = 0
+	}
+	if runewidth.StringWidth(fullStatus) > statusWidth {
+		fullStatus = runewidth.Truncate(fullStatus, statusWidth, "…")
+	}
+
+	statusLine := statusStyle.Width(m.width).Render(
+		lipgloss.JoinHorizontal(lipgloss.Left,
+			fullStatus,
+			lipgloss.PlaceHorizontal(m.width-runewidth.StringWidth(fullStatus)-runewidth.StringWidth(helpHint), lipgloss.Left, "", lipgloss.WithWhitespaceChars(" ")),
+			subtleStyle.Render(helpHint),
+		),
+	)
+
+	if m.help.ShowAll {
+		helpContainer := lipgloss.NewStyle().Padding(1, 1).
+			Border(lipgloss.NormalBorder(), true).
+			BorderForeground(colorMuted).
+			Width(m.width).
+			Height(helpHeight + 2).
+			Render(helpViewContent)
+		return lipgloss.JoinVertical(lipgloss.Bottom, helpContainer, statusLine)
+	}
+
+	return statusLine
+}
+
+func (m model) View() string {
+	if !m.ready {
+		return baseStyle.Render("\n  Initializing KS-AI...")
+	}
+
+	header := m.headerView()
+	footer := m.footerView()
+
+	availableHeight := m.height - lipgloss.Height(header) - lipgloss.Height(footer)
+	if availableHeight < 0 {
+		availableHeight = 0
+	}
+	paneHeight := availableHei
+	leftPaneWidth := m.width / 2
+	rightPaneWidth := m.width - leftPaneWidth
+
+	leftInnerWidth := leftPaneWidth - 2
+	rightInnerWidth := rightPaneWidth - 2
+
+	chatTitle := titleStyle.Render("Chat")
+	if m.focus == focusChatInput {
+		m.chatInput.Prompt = m.chatInput.FocusedStyle.Prompt.Render("> ")
+	} else {
+		m.chatInput.Prompt = m.chatInput.BlurredStyle.Prompt.Render("┃ ")
+	}
+	chatInputView := m.chatInput.View()
+	chatInputHeight := lipgloss.Height(chatInputView)
+	chatViewHeight := paneHeight - 1 - chatInputHeight - 1
+
+	if chatViewHeight < 0 {
+		chatViewHeight = 0
+	}
+	if m.chatView.Width != leftInnerWidth || m.chatView.Height != chatViewHeight {
+		m.chatView.Width = leftInnerWidth
+		m.chatView.Height = chatViewHeight
+		m.renderedChatLog = renderChatLog(m.chatLog, leftInnerWidth, m.markdownRenderer)
+		m.chatView.SetContent(m.renderedChatLog)
+		m.chatView.GotoBottom()
+	}
+
+	chatContent := lipgloss.JoinVertical(lipgloss.Top,
+		chatTitle,
+		m.chatView.View(),
+		chatInputView,
+	)
+
+	var chatPaneStyle lipgloss.Style
+	if m.focus == focusChatInput {
+		chatPaneStyle = paneActiveStyle
+	} else {
+		chatPaneStyle = paneBaseStyle
+	}
+	leftPane := chatPaneStyle.Width(leftPaneWidth).Height(paneHeight).Padding(0, 1).
+		Render(chatContent)
+
+	logTitle := titleStyle.Render("Command Log")
+	logViewHeight := paneHeight - 1
+	if logViewHeight < 0 {
+		logViewHeight = 0
+	}
+
+	if m.logView.Width != rightInnerWidth || m.logView.Height != logViewHeight {
+		m.logView.Width = rightInnerWidth
+		m.logView.Height = logViewHeight
+		m.renderedCommandLog = renderCommandLog(m.lastCommandLog, rightInnerWidth)
+		m.logView.SetContent(m.renderedCommandLog)
+		m.logView.GotoBottom()
+	}
+
+	logContent := lipgloss.JoinVertical(lipgloss.Top,
+		logTitle,
+		m.logView.View(),
+	)
+
+	var logPaneStyle lipgloss.Style
+	if m.focus == focusLogView {
+		logPaneStyle = paneActiveStyle
+	} else {
+		logPaneStyle = paneBaseStyle
+	}
+	rightPane := logPaneStyle.Width(rightPaneWidth).Height(paneHeight).Padding(0, 1).
+		Render(logContent)
+
+	panes := lipgloss.JoinHorizontal(lipgloss.Top, leftPane, rightPane)
+	return baseStyle.Render(lipgloss.JoinVertical(lipgloss.Left, header, panes, footer))
+}
+
+// ============================================================================
+// MAIN
+// ============================================================================
+
+func main() {
+	p := tea.NewProgram(initialModel(), tea.WithAltScreen(), tea.WithMouseAllMotion())
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error running KS-AI: %v\n", err)
+		os.Exit(1)
+	}
+}

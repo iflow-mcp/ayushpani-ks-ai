@@ -1,95 +1,261 @@
-# K8s MCP
+# K8s-AI
 
-A Kubernetes assistant powered by Model Context Protocol (MCP) and Google Gemini.
+A production-grade Kubernetes management assistant powered by AI. K8s-AI provides a terminal user interface (TUI) for natural language interaction with your Kubernetes clusters.
 
-## Requirements
+## Table of Contents
 
-- Python 3.10+
-- Kubernetes cluster with kubeconfig configured
-- Node.js 18+ (for frontend)
-- Bun (optional, for faster frontend builds)
+- [Overview](#overview)
+- [Architecture](#architecture)
+- [Prerequisites](#prerequisites)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Usage](#usage)
+- [Development](#development)
+- [Troubleshooting](#troubleshooting)
+- [License](#license)
 
-## Quick Start
+## Overview
 
-Use the Makefile to run different components:
+K8s-AI is an AI-powered Kubernetes assistant that allows you to manage and troubleshoot your clusters using natural language commands. It leverages the Model Context Protocol (MCP) to expose Kubernetes operations as tools that AI models can execute.
 
-### 1. MCP Server
+### Key Features
 
-Starts the MCP server that communicates with your Kubernetes cluster.
+- Natural language interface to Kubernetes
+- Support for 45+ Kubernetes operations
+- Terminal-based user interface with vim-style keybindings
+- Real-time command execution and logging
+- Conversation history management
+- Markdown rendering for AI responses
+
+## Architecture
+
+```
++----------------+     +----------------+     +----------------+     +----------------+
+|                |     |                |     |                |     |                |
+|   TUI Client   +---->+    Backend     +---->+   MCP Server   +---->+   Kubernetes   |
+|   (Go/BubbleTea)     |   (FastAPI)    |     |   (Python)     |     |   Cluster      |
+|                |     |                |     |                |     |                |
++----------------+     +----------------+     +----------------+     +----------------+
+        |                     |                     |
+        |                     v                     |
+        |              +----------------+           |
+        |              |                |           |
+        +------------->+  Google Gemini +<----------+
+                       |   (AI Model)   |
+                       |                |
+                       +----------------+
+```
+
+### Components
+
+| Component | Technology | Description |
+|-----------|------------|-------------|
+| TUI Client | Go, Bubble Tea | Terminal user interface for interaction |
+| Backend | Python, FastAPI | API server orchestrating AI and MCP |
+| MCP Server | Python, FastMCP | Kubernetes tool provider via MCP |
+| AI Model | Google Gemini | Natural language processing and reasoning |
+
+## Prerequisites
+
+- Python 3.10 or higher
+- Go 1.21 or higher (for building TUI from source)
+- Access to a Kubernetes cluster with valid kubeconfig
+- Google Cloud API key with Gemini access
+
+## Installation
+
+### 1. Clone the Repository
 
 ```bash
-make mcp-server
+git clone https://github.com/your-org/k8s-mcp.git
+cd k8s-mcp
 ```
 
-Requires: Active Kubernetes cluster and configured kubeconfig.
-
-### 2. CLI Mode
-
-Interactive command-line interface to query your Kubernetes cluster.
+### 2. Install Python Dependencies
 
 ```bash
-make cli
+uv sync
 ```
 
-### 3. Web Application (Backend + Frontend)
+### 3. Configure Environment
 
-Start the backend API server:
+Create a `.env` file in the project root:
 
 ```bash
-make backend
+GOOGLE_API_KEY=your-google-api-key-here
 ```
 
-Start the frontend in another terminal:
+### 4. Verify Kubernetes Access
+
+Ensure your kubeconfig is properly configured:
 
 ```bash
-make frontend
-```
-
-Then open http://localhost:5173 in your browser.
-
-### 4. All at Once
-
-Start all services in background (development mode):
-
-```bash
-make dev
-```
-
-## Project Structure
-
-```
-k8s_mcp_server.py    - MCP server implementation
-mcp_client.py        - CLI client
-app/
-  backend/           - FastAPI server
-  frontend/          - React UI
+kubectl cluster-info
 ```
 
 ## Configuration
 
-Ensure your kubeconfig is at `~/.kube/config` or set the `KUBECONFIG` environment variable.
+### Environment Variables
 
-The MCP server exposes 32 Kubernetes tools for managing resources, deployments, services, and more.
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `GOOGLE_API_KEY` | Yes | - | Google Cloud API key for Gemini |
+| `KUBECONFIG` | No | `~/.kube/config` | Path to kubeconfig file |
+| `MCP_SERVER_URL` | No | `http://localhost:8000/sse` | MCP server endpoint |
+| `BACKEND_PORT` | No | `8001` | Backend API port |
 
-## Features
+### Kubernetes Credentials
 
-- Real-time Kubernetes operations via MCP tools
-- Chat interface with tool call results
-- Inline tool call display in messages
-- WebSocket streaming for live responses
-- Automatic WebSocket reconnection
+K8s-AI uses your existing kubeconfig for cluster authentication. Ensure you have appropriate RBAC permissions for the operations you intend to perform.
+
+## Usage
+
+### Starting the Services
+
+Start all required services in order:
+
+**Terminal 1: MCP Server**
+```bash
+make mcp-server
+```
+
+**Terminal 2: Backend API**
+```bash
+make backend
+```
+
+**Terminal 3: TUI Client**
+```bash
+./ks-ai
+```
+
+### TUI Keybindings
+
+| Key | Action |
+|-----|--------|
+| `Enter` | Submit query |
+| `Tab` | Switch between chat and log panes |
+| `Shift+Tab` | Switch focus (reverse) |
+| `Up/Down` or `j/k` | Scroll content |
+| `PgUp/PgDn` or `b/f` | Page up/down |
+| `Ctrl+Y` | Copy chat history |
+| `Ctrl+Shift+C` | Copy last code block |
+| `Ctrl+L` | Clear conversation history |
+| `F1` | Toggle help panel |
+| `q` or `Ctrl+C` | Quit |
+
+### Example Queries
+
+```
+> List all pods in the default namespace
+> Show me deployments that are not fully available
+> What secrets exist in the kube-system namespace
+> Scale the nginx deployment to 3 replicas
+> Why is the postgres pod crashing?
+> Create a new namespace called staging
+```
+
+## Development
+
+### Project Structure
+
+```
+k8s-mcp/
+|-- app/
+|   |-- backend/           # FastAPI backend server
+|   |   |-- app/
+|   |   |   |-- api/       # API routes
+|   |   |   |-- services/  # Business logic
+|   |   |   |-- models/    # Pydantic models
+|   |   |-- run.py         # Entry point
+|   |-- frontend/          # React web interface (optional)
+|-- cmd/
+|   |-- ks-ai/             # Go TUI source
+|-- internal/
+|   |-- tui/               # TUI helper packages
+|-- k8s_mcp_server.py      # MCP server with K8s tools
+|-- Makefile               # Build and run commands
+```
+
+### Building the TUI from Source
+
+```bash
+cd cmd/ks-ai
+go build -o ../../ks-ai .
+```
+
+### Running Tests
+
+```bash
+# Backend tests
+cd app/backend
+pytest
+
+# Test API endpoints
+curl http://localhost:8001/ping
+curl -X POST http://localhost:8001/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message": "list namespaces"}'
+```
 
 ### Make Commands
 
-Available make targets (run `make <target>`):
+| Command | Description |
+|---------|-------------|
+| `make mcp-server` | Start the MCP server |
+| `make backend` | Start the FastAPI backend |
+| `make cli` | Start the Python CLI client |
+| `make dev` | Start all services in background |
+| `make stop` | Stop all background services |
+| `make logs` | Tail service logs |
+| `make clean` | Remove build artifacts |
 
-- `make help` — Show all available commands  
-- `make mcp-server` — Start the K8s MCP server  
-- `make cli` — Launch the interactive CLI client  
-- `make backend` — Start the FastAPI backend  
-- `make frontend` — Start the React frontend  
-- `make dev` — Start backend and frontend in the background (development mode)  
-- `make logs` — Tail service logs  
-- `make stop` — Stop all background services  
-- `make install-deps` — Install project dependencies  
-- `make clean` — Remove build artifacts and cache files
+## Troubleshooting
+
+### Connection Errors
+
+**Symptom**: TUI shows "Failed to connect to AI server"
+
+**Solution**: Ensure the backend server is running on port 8001:
+```bash
+curl http://localhost:8001/ping
+# Expected: {"status":"ok"}
+```
+
+### Empty Responses
+
+**Symptom**: Queries return empty or no content
+
+**Solution**: Verify the MCP server is running and connected:
+```bash
+curl http://localhost:8000/health
+```
+
+Check backend logs for "Connected to MCP server" message.
+
+### Kubernetes Permission Errors
+
+**Symptom**: Tool calls fail with RBAC errors
+
+**Solution**: Verify your kubeconfig has appropriate permissions:
+```bash
+kubectl auth can-i list pods
+kubectl auth can-i list namespaces
+```
+
+### Service Startup Order
+
+Services must be started in the following order:
+1. MCP Server (port 8000)
+2. Backend API (port 8001)
+3. TUI Client
+
+If the backend fails to start, it cannot connect to the MCP server.
+
+## License
+
+This project is licensed under the MIT License. See the LICENSE file for details.
+
+---
+
+For issues and feature requests, please open an issue on GitHub.
