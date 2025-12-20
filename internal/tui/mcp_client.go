@@ -79,13 +79,14 @@ func (c *MCPClient) SendMessage(
         return fmt.Errorf("server error %d: %s", resp.StatusCode, string(body))
     }
 
-    return c.parseSSEStream(resp.Body, onChunk, nil, nil)
+    return c.parseSSEStream(resp.Body, onChunk, onCommand, nil, nil)
 }
 
 // parseSSEStream parses Server-Sent Events stream
 func (c *MCPClient) parseSSEStream(
     reader io.Reader,
     onChunk func(string),
+    onCommand func(string),
     onProgress func(current, total int),
     onError func(string),
 ) error {
@@ -116,6 +117,18 @@ func (c *MCPClient) parseSSEStream(
         case "ack":
             // Initial acknowledgment - silently ignore
             continue
+        
+        case "thinking":
+            // Show thinking indicator in command log
+            if onCommand != nil && msg.Content != "" {
+                onCommand("# " + msg.Content)
+            }
+            
+        case "command":
+            // Kubectl command - send to command log
+            if onCommand != nil && msg.Content != "" {
+                onCommand("$ " + msg.Content)
+            }
             
         case "ai_response":
             if !msg.Done && msg.Content != "" {

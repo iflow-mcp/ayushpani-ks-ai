@@ -12,6 +12,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -144,6 +145,7 @@ type model struct {
 	chatView           viewport.Model
 	logView            viewport.Model
 	help               help.Model
+	spinner            spinner.Model
 	keys               keyMap
 	chatLog            []string
 	renderedChatLog    string
@@ -319,6 +321,11 @@ func initialModel() model {
 
 	mdRenderer, _ := tui.NewMarkdownRenderer(80)
 
+	// Initialize spinner with dots style
+	s := spinner.New()
+	s.Spinner = spinner.Dot
+	s.Style = lipgloss.NewStyle().Foreground(colorPrimary)
+
 	return model{
 		chatInput:        ti,
 		chatLog:          []string{"[SYS] Connecting to AI server..."},
@@ -326,6 +333,7 @@ func initialModel() model {
 		statusMessage:    "Connecting...",
 		keys:             keys,
 		help:             h,
+		spinner:          s,
 		focus:            focusChatInput,
 		kubeContext:      "unknown",
 		kubeNamespace:    "unknown",
@@ -368,7 +376,15 @@ func callAIStream(client *tui.MCPClient, question string) tea.Cmd {
 			func(chunk string) {
 				finalResponse.WriteString(chunk)
 			},
-			func(command string) {},
+			func(command string) {
+				// Write command to log file
+				f, err := os.OpenFile(commandLogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+				if err == nil {
+					defer f.Close()
+					timestamp := time.Now().Format("15:04:05")
+					f.WriteString(fmt.Sprintf("[%s] %s\n", timestamp, command))
+				}
+			},
 		)
 
 		if err != nil {
@@ -466,6 +482,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case clearStatusMsg:
 		if strings.Contains(m.statusMessage, "Copied") || strings.Contains(m.statusMessage, "Copy") {
 			m.statusMessage = "Ready"
+		}
+		return m, nil
+
+	case spinner.TickMsg:
+		if m.processing {
+			var spinnerCmd tea.Cmd
+			m.spinner, spinnerCmd = m.spinner.Update(msg)
+			return m, spinnerCmd
 		}
 		return m, nil
 
@@ -638,7 +662,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.chatInput.Reset()
 						m.processing = true
 						m.statusMessage = "Processing..."
-						cmds = append(cmds, callAIStream(m.mcpClient, userMsg))
+						cmds = append(cmds, m.spinner.Tick, callAIStream(m.mcpClient, userMsg))
 						return m, tea.Batch(cmds...)
 					}
 
@@ -723,7 +747,7 @@ func (m model) headerView() string {
 func (m model) footerView() string {
 	var mode string
 	if m.processing {
-		mode = "Processing..."
+		mode = m.spinner.View() + " Processing..."
 	} else if m.focus == focusChatInput {
 		mode = "Input"
 	} else if m.focus == focusLogView {
@@ -789,7 +813,7 @@ func (m model) View() string {
 	if availableHeight < 0 {
 		availableHeight = 0
 	}
-	paneHeight := availableHei
+	paneHeight := availableHeight
 	leftPaneWidth := m.width / 2
 	rightPaneWidth := m.width - leftPaneWidth
 
