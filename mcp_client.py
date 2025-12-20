@@ -43,7 +43,7 @@ class GeminiMCPClient:
     
     def __init__(self, 
                  mcp_server_url: str = "http://localhost:8000/sse",
-                 model: str = "gemini-2.5-flash",
+                 model: str = "gemini-2.5-pro",
                  api_key: str = ""):
         self.mcp_server_url = mcp_server_url
         self.model_name = model
