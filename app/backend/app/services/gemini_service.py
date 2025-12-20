@@ -10,10 +10,19 @@ class GeminiService:
     MIN_CALL_INTERVAL = 0.5
     _last_call_time = 0.0
     
+    # Fallback models to try if primary hits rate limits
+    FALLBACK_MODELS = [
+        'gemini-2.0-flash',
+        'gemini-2.0-flash-lite', 
+        'gemini-1.5-flash',
+        'gemini-1.5-flash-8b',
+    ]
+    
     def __init__(self, api_key: Optional[str] = None):
         self.api_key = api_key or config.GOOGLE_API_KEY
         self.client = genai.Client(api_key=self.api_key)
         self.model_name = config.GEMINI_MODEL
+        self.current_model_index = -1  # -1 means using primary model
     
     def _clean_schema_for_gemini(self, schema: Dict) -> Dict:
         """Remove Gemini-incompatible fields from schema"""
@@ -135,62 +144,92 @@ class GeminiService:
 
         Think before acting: Does this require tools? What's the risk level? How can I provide maximum value safely?"""
     
+    def _get_current_model(self) -> str:
+        """Get current model name (primary or fallback)"""
+        if self.current_model_index < 0:
+            return self.model_name
+        if self.current_model_index < len(self.FALLBACK_MODELS):
+            return self.FALLBACK_MODELS[self.current_model_index]
+        return self.model_name  # Reset to primary if exhausted
+
+    def _try_next_model(self) -> bool:
+        """Switch to next fallback model. Returns True if there's another model to try."""
+        self.current_model_index += 1
+        if self.current_model_index < len(self.FALLBACK_MODELS):
+            print(f"[FALLBACK] Switching to model: {self.FALLBACK_MODELS[self.current_model_index]}")
+            return True
+        return False
+
     def generate_with_tools(self, 
                           conversation_history: List[Dict],
                           tools: List[Dict],
-                          max_retries: int = 3):
-        """Generate response with tool support and automatic retry on rate limits"""
+                          max_retries: int = 2):
+        """Generate response with tool support, automatic retry, and model fallback"""
         import re
         
-        for attempt in range(max_retries):
-            try:
-                # Rate limiting: ensure minimum interval between API calls
-                elapsed = time.time() - GeminiService._last_call_time
-                if elapsed < self.MIN_CALL_INTERVAL:
-                    time.sleep(self.MIN_CALL_INTERVAL - elapsed)
-                GeminiService._last_call_time = time.time()
-                
-                # Format tools for Gemini
-                gemini_tools = self._format_tools_for_gemini(tools)
-                
-                # Create config (using the correct parameter name)
-                config_dict = {
-                    'system_instruction': self._create_system_instruction(),
-                }
-                
-                if gemini_tools:
-                    config_dict['tools'] = gemini_tools
-                
-                # Generate response with streaming
-                response = self.client.models.generate_content_stream(
-                    model=self.model_name,
-                    contents=conversation_history,
-                    config=config_dict
-                )
-                
-                return response
-                
-            except Exception as e:
-                error_str = str(e)
-                
-                # Check for rate limit error (429)
-                if '429' in error_str or 'RESOURCE_EXHAUSTED' in error_str:
-                    # Try to extract retry delay from error
-                    retry_match = re.search(r'retry in (\d+(?:\.\d+)?)', error_str.lower())
-                    if retry_match:
-                        wait_time = float(retry_match.group(1)) + 1
-                    else:
-                        wait_time = (2 ** attempt) * 5  # Exponential backoff: 5s, 10s, 20s
+        # Try with current model first, then fallback models
+        total_attempts = 0
+        max_total_attempts = max_retries * (len(self.FALLBACK_MODELS) + 1)
+        
+        while total_attempts < max_total_attempts:
+            current_model = self._get_current_model()
+            
+            for attempt in range(max_retries):
+                total_attempts += 1
+                try:
+                    # Rate limiting
+                    elapsed = time.time() - GeminiService._last_call_time
+                    if elapsed < self.MIN_CALL_INTERVAL:
+                        time.sleep(self.MIN_CALL_INTERVAL - elapsed)
+                    GeminiService._last_call_time = time.time()
                     
-                    if attempt < max_retries - 1:
-                        print(f"[RATE LIMIT] Waiting {wait_time:.0f}s before retry {attempt + 2}/{max_retries}...")
-                        time.sleep(wait_time)
-                        continue
+                    # Format tools
+                    gemini_tools = self._format_tools_for_gemini(tools)
+                    
+                    config_dict = {
+                        'system_instruction': self._create_system_instruction(),
+                    }
+                    if gemini_tools:
+                        config_dict['tools'] = gemini_tools
+                    
+                    print(f"[GEMINI] Using model: {current_model}")
+                    response = self.client.models.generate_content_stream(
+                        model=current_model,
+                        contents=conversation_history,
+                        config=config_dict
+                    )
+                    
+                    return response
+                    
+                except Exception as e:
+                    error_str = str(e)
+                    
+                    # Check for rate limit error
+                    if '429' in error_str or 'RESOURCE_EXHAUSTED' in error_str:
+                        print(f"[RATE LIMIT] Model {current_model} rate limited")
+                        
+                        # Try next model immediately instead of waiting
+                        if self._try_next_model():
+                            break  # Break inner loop to try next model
+                        
+                        # All models exhausted, wait and retry from primary
+                        retry_match = re.search(r'retry in (\d+(?:\.\d+)?)', error_str.lower())
+                        wait_time = float(retry_match.group(1)) + 1 if retry_match else 30
+                        
+                        if total_attempts < max_total_attempts:
+                            print(f"[RATE LIMIT] All models exhausted. Waiting {wait_time:.0f}s...")
+                            time.sleep(wait_time)
+                            self.current_model_index = -1  # Reset to primary
+                            continue
+                        else:
+                            raise Exception(f"All models rate limited. Please wait ~30 seconds.")
                     else:
-                        # Final attempt failed, raise with friendly message
-                        raise Exception(f"Rate limit exceeded. Please wait ~30 seconds and try again. (Daily limit: 20 requests on free tier)")
-                else:
-                    print(f"Error in generate_with_tools: {e}")
-                    import traceback
-                    traceback.print_exc()
-                    raise
+                        print(f"Error: {e}")
+                        import traceback
+                        traceback.print_exc()
+                        raise
+            else:
+                continue
+            break
+        
+        raise Exception("Failed after all retry attempts")
