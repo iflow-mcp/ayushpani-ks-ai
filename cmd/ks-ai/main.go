@@ -921,18 +921,77 @@ func (m model) footerView() string {
 		statusText = " Disconnected "
 	}
 
-	// Animated kitten frames
-	kittenFrames := []string{
-		"🐱 ~",
-		"🐱  ~",
-		" 🐱 ~",
-		"  🐱~",
-		"   🐱",
-		"  🐱 ",
-		" 🐱  ",
-		"🐱   ",
+	// 4-legged walking cat ASCII animation with wagging tail
+	// Each frame shows different leg positions and tail movement
+	walkingCat := []string{
+		`  ╱|、   `,  // frame 1 - legs together
+		` (˚ˎ。7  `,
+		`  |、˜〵 `,
+		`  じしˍ,)ノ`,
 	}
-	kittenFrame := kittenFrames[m.gradientOffset%len(kittenFrames)]
+	walkingCat2 := []string{
+		`  ╱|、   `,  // frame 2 - legs apart
+		` (˚ˎ。7  `,
+		`  |、˜〵 `,
+		` じ  しˍ,)~`,
+	}
+	walkingCat3 := []string{
+		`  ╱|、   `,  // frame 3 - mid stride
+		` (˚ˎ。7  `,
+		`  |、˜〵 `,
+		`  じ しˍ,)~~`,
+	}
+	
+	// Simpler inline cat for footer (since we need single line)
+	simpleCat := []string{
+		` /\_/\  ╱  `,  // walking frame 1
+		`( o.o ) ╱  `,
+		` /\_/\   ╲ `,  // walking frame 2
+		`( o.o )  ╲ `,
+		` /\_/\  ~~ `,  // walking frame 3 with tail
+		`( o.o ) ~~ `,
+	}
+	
+	// Cute walking cat with legs for single line footer
+	catWalk := []string{
+		`  ∧,,,∧~ `,   // tail right
+		` (  ̳• · •̳) `,
+		`  /    づ♡`,
+	}
+	
+	// Simple single-line walking cat with position
+	footerCat := []string{
+		`=^._.^=  ∫`,   // standing, tail up
+		`=^._.^= ~~`,   // tail wagging
+		` ^._.^=~~`,    // walking right
+		`  ^._.^=~`,    // walking right
+		`   ^._.^=`,    // walking right
+		`~~=^._.^ `,    // tail left, walking left
+		` ~=^._.^ `,    // walking left
+		`  =^._.^ `,    // walking left
+	}
+	
+	catFrame := footerCat[m.gradientOffset%len(footerCat)]
+	
+	// Calculate walking position
+	maxPos := m.width/5
+	if maxPos < 3 {
+		maxPos = 3
+	}
+	catPos := (m.gradientOffset/3) % (maxPos * 2)
+	if catPos > maxPos {
+		catPos = maxPos*2 - catPos
+	}
+	
+	// Unused vars to satisfy compiler
+	_ = walkingCat
+	_ = walkingCat2
+	_ = walkingCat3
+	_ = simpleCat
+	_ = catWalk
+	
+	// Build the cat string with position
+	catDisplay := strings.Repeat(" ", catPos) + catFrame
 
 	m.help.Width = m.width
 	helpViewContent := ""
@@ -943,7 +1002,7 @@ func (m model) footerView() string {
 	}
 
 	helpHint := " F1 Help "
-	statusWidth := m.width - runewidth.StringWidth(helpHint) - runewidth.StringWidth(kittenFrame) - 4
+	statusWidth := m.width - runewidth.StringWidth(helpHint) - runewidth.StringWidth(catDisplay) - 4
 
 	fullStatus := fmt.Sprintf("%s | %s", statusText, m.statusMessage)
 	if statusWidth < 0 {
@@ -956,8 +1015,8 @@ func (m model) footerView() string {
 	statusLine := statusStyle.Width(m.width).Render(
 		lipgloss.JoinHorizontal(lipgloss.Left,
 			fullStatus,
-			lipgloss.PlaceHorizontal(m.width-runewidth.StringWidth(fullStatus)-runewidth.StringWidth(helpHint)-runewidth.StringWidth(kittenFrame)-2, lipgloss.Left, "", lipgloss.WithWhitespaceChars(" ")),
-			lipgloss.NewStyle().Foreground(colorYellow).Render(kittenFrame),
+			lipgloss.PlaceHorizontal(m.width-runewidth.StringWidth(fullStatus)-runewidth.StringWidth(helpHint)-runewidth.StringWidth(catDisplay)-2, lipgloss.Left, "", lipgloss.WithWhitespaceChars(" ")),
+			lipgloss.NewStyle().Foreground(colorYellow).Render(catDisplay),
 			subtleStyle.Render(helpHint),
 		),
 	)
@@ -1080,7 +1139,7 @@ func init() {
 func main() {
 	// Removed tea.WithMouseAllMotion() to allow native terminal text selection
 	// Users can now select text normally. Scrolling might require terminal support or Shift key.
-	p := tea.NewProgram(initialModel(), tea.WithAltScreen())
+	p := tea.NewProgram(initialModel(), tea.WithAltScreen(), tea.WithMouseCellMotion())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error running KS-AI: %v\n", err)
 		os.Exit(1)
