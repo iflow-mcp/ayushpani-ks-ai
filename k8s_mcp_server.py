@@ -14,8 +14,11 @@ from kubernetes.client.exceptions import ApiException
 
 
 # Load Kubernetes configuration
-config.load_kube_config()
+try:
+    config.load_kube_config()
 
+except Exception:
+    pass
 # Initialize MCP server
 mcp = FastMCP("k8s-agent")
 
@@ -1954,16 +1957,16 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from internal.helm.deployer import SmartHelmDeployer, DeploymentResult
-from internal.helm.analyzer import HelmChartAnalyzer
-from internal.helm.monitor import DeploymentMonitor
-from internal.workspace.manager import WorkspaceManager
+#from internal.helm.deployer import SmartHelmDeployer, DeploymentResult
+#from internal.helm.analyzer import HelmChartAnalyzer
+#from internal.helm.monitor import DeploymentMonitor
+#from internal.workspace.manager import WorkspaceManager
 
-
-# Initialize Helm components (add after your existing k8s client init)
-helm_deployer = SmartHelmDeployer()
-workspace_manager = WorkspaceManager()
-deployment_monitor = DeploymentMonitor()
+##
+### Initialize Helm components (add after your existing k8s client init)
+#helm_deployer = SmartHelmDeployer()
+#workspace_manager = WorkspaceManager()
+#deployment_monitor = DeploymentMonitor()
 
 
 # ============================================================================
@@ -2546,7 +2549,11 @@ def main():
     print("\n🔗 Server will be available at http://localhost:8000")
     print("🔗 SSE endpoint: http://localhost:8000/sse")
 
-    mcp.run(transport="sse")
+    import sys
+    if len(sys.argv) > 1 and "--transport" in sys.argv and "stdio" in sys.argv:
+        mcp.run(transport="stdio")
+    else:
+        mcp.run(transport="sse")
 
 
 if __name__ == "__main__":

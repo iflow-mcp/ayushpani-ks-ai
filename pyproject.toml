@@ -1,5 +1,5 @@
 [project]
-name = "mcp-k8s"
+name = "iflow-mcp_ayushpani_mcp-k8s"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
@@ -20,3 +20,16 @@ dependencies = [
     "uvicorn>=0.38.0",
     "websockets>=15.0.1",
 ]
+
+[project.scripts]
+k8s-mcp = "k8s_mcp_server:main"
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["k8s_mcp_server"]
+
+[tool.setuptools.packages.find]
+exclude = ["app*", "cmd*", "internal*"]
